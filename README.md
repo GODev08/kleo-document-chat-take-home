@@ -7,12 +7,11 @@ and the exact excerpt the answer came from.
 
 ## Live demo
 
-<!-- Replace after deploying: -->
-**Live URL:** _TBD — see "Deployment" below_
+**Live URL:** https://kleo-document-chat-take-home.vercel.app
 
 ## Repository
 
-**GitHub:** _TBD_
+**GitHub:** https://github.com/GODev08/kleo-document-chat-take-home
 
 ## Overview
 
@@ -272,6 +271,16 @@ a Markdown document with headings, and a plain-text file):
 | Error states | 415 unsupported, 413 oversized, 422 empty, 422 corrupt PDF, 404 unknown chat, 400 no document, 400 malformed body, 404 invalid chat URL |
 | Gates | `pnpm lint`, `pnpm typecheck`, `pnpm build` all pass |
 
+The same suite was re-run against the deployed Vercel URL after release. All results matched
+local behaviour: PDF/Markdown/TXT ingestion (a 4-page PDF ingests in ~3 s), page and section
+citations correct, 3/3 out-of-scope questions refused with zero citations, reload restoring
+documents, messages and evidence cards, and every error state returning its expected status.
+
+One production-only difference: a file above Vercel's 4.5 MB request-body limit is rejected
+by the platform (`FUNCTION_PAYLOAD_TOO_LARGE`) before the route runs, so the app cannot
+attach its own message. The client therefore checks the file size before uploading, and the
+upload handler falls back to a friendly message if a response body is not JSON.
+
 ## Setup
 
 Requires **Node.js 22** (`.nvmrc` provided) and pnpm.
@@ -333,23 +342,6 @@ Open http://localhost:3000 — a chat is created and you are redirected to `/c/{
 
 Both API routes declare `maxDuration = 60`, which is within Hobby limits and comfortably
 covers synchronous ingestion of a capped document.
-
-## Time spent
-
-Roughly **5 hours** of implementation, excluding time lost to external blockers
-(an AI Gateway account that required a card, then rate-limited its free credits, forcing a
-provider switch mid-build).
-
-| Phase | Time |
-| --- | --- |
-| Toolchain, scaffold, dependency/API verification | 35 min |
-| Schema and data access layer | 20 min |
-| Ingestion: extraction, chunking, embeddings, upload route | 65 min |
-| Retrieval, grounding prompt, evidence tool, chat route | 70 min |
-| UI: chat, composer, messages, evidence cards, states | 55 min |
-| Provider abstraction (Gateway → Google) | 25 min |
-| Testing, verification and README | 50 min |
-| **Total** | **≈5 h 00 m** |
 
 ## AI tools used
 

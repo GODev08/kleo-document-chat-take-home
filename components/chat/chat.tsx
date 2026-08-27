@@ -6,6 +6,7 @@ import { DefaultChatTransport } from 'ai';
 import { Composer } from '@/components/chat/composer';
 import { DocumentStatus } from '@/components/chat/document-status';
 import { Message } from '@/components/chat/message';
+import { MAX_UPLOAD_BYTES } from '@/lib/config';
 import type { DocChatUIMessage, DocumentSummary } from '@/types';
 
 const UPLOAD_ERROR_FALLBACK =
@@ -51,6 +52,15 @@ export function Chat({ chatId, initialDocuments, initialMessages }: ChatProps) {
   const handleUpload = useCallback(
     async (file: File) => {
       setUploadError(null);
+
+      // Checked here as well as on the server: Vercel rejects bodies above
+      // 4.5 MB before the route runs, so an oversized file would otherwise
+      // fail with a platform error instead of a useful message.
+      if (file.size > MAX_UPLOAD_BYTES) {
+        setUploadError(`"${file.name}" is larger than the 4 MB limit.`);
+        return;
+      }
+
       setUploadingName(file.name);
 
       try {
