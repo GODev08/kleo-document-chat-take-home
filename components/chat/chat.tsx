@@ -1,0 +1,178 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useChat } from '@ai-sdk/react';
+import { DefaultChatTransport } from 'ai';
+import { Composer } from '@/components/chat/composer';
+import { DocumentStatus } from '@/components/chat/document-status';
+import { Message } from '@/components/chat/message';
+import type { DocChatUIMessage, DocumentSummary } from '@/types';
+
+const UPLOAD_ERROR_FALLBACK =
+  "We couldn't process this file. Please try another PDF, TXT or Markdown file.";
+
+type ChatProps = {
+  chatId: string;
+  initialDocuments: DocumentSummary[];
+  initialMessages: DocChatUIMessage[];
+};
+
+export function Chat({ chatId, initialDocuments, initialMessages }: ChatProps) {
+  const [documents, setDocuments] = useState(initialDocuments);
+  const [uploadingName, setUploadingName] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [input, setInput] = useState('');
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  const { messages, sendMessage, regenerate, stop, status, error, clearError } =
+    useChat<DocChatUIMessage>({
+      id: chatId,
+      messages: initialMessages,
+      // Message ids are database primary keys, so they must be stable UUIDs.
+      generateId: () => crypto.randomUUID(),
+      transport: new DefaultChatTransport({
+        api: '/api/chat',
+        // Only the new message travels; history is loaded server-side from
+        // Postgres, which keeps the request small and the DB authoritative.
+        prepareSendMessagesRequest: ({ id, messages: current, trigger }) => ({
+          body: { id, message: current[current.length - 1], trigger },
+        }),
+      }),
+    });
+
+  const isGenerating = status === 'submitted' || status === 'streaming';
+  const hasDocument = documents.length > 0;
+  const canSend = input.trim().length > 0 && hasDocument && !isGenerating && !uploadingName;
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, isGenerating]);
+
+  const handleUpload = useCallback(
+    async (file: File) => {
+      setUploadError(null);
+      setUploadingName(file.name);
+
+      try {
+        const form = new FormData();
+        form.set('chatId', chatId);
+        form.set('file', file);
+
+        const response = await fetch('/api/documents', { method: 'POST', body: form });
+
+        if (!response.ok) {
+          const body = await response.json().catch(() => null);
+          setUploadError(body?.error ?? UPLOAD_ERROR_FALLBACK);
+          return;
+        }
+
+        const { document } = (await response.json()) as { document: DocumentSummary };
+        setDocuments((current) => [...current, document]);
+      } catch {
+        setUploadError('The upload failed. Please check your connection and try again.');
+      } finally {
+        setUploadingName(null);
+      }
+    },
+    [chatId],
+  );
+
+  const handleSubmit = useCallback(() => {
+    const text = input.trim();
+    if (!text) return;
+    clearError();
+    setInput('');
+    void sendMessage({ text });
+  }, [clearError, input, sendMessage]);
+
+  return (
+    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-4 pb-4 pt-5">
+      <div className="flex-1">
+        <DocumentStatus documents={documents} uploadingName={uploadingName} />
+
+        {uploadError && (
+          <div
+            role="alert"
+            className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2"
+          >
+            <p className="text-sm text-red-800">{uploadError}</p>
+            <button
+              type="button"
+              onClick={() => setUploadError(null)}
+              className="shrink-0 rounded text-xs font-medium text-red-700 underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {!hasDocument && !uploadingName && messages.length === 0 && (
+          <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
+            <h2 className="text-base font-semibold text-slate-900">
+              Chat with your document
+            </h2>
+            <p className="max-w-sm text-sm text-slate-600">
+              Upload a PDF, TXT or Markdown file to begin. Answers are grounded in the
+              document and cite the exact passages they came from.
+            </p>
+            <label
+              htmlFor="document-upload"
+              className="mt-2 cursor-pointer rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800"
+            >
+              Choose file
+            </label>
+          </div>
+        )}
+
+        <div className="flex flex-col gap-5">
+          {messages.map((message) => (
+            <Message key={message.id} message={message} />
+          ))}
+
+          {status === 'submitted' && (
+            <p className="text-sm text-slate-500" aria-live="polite">
+              Thinking…
+            </p>
+          )}
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="mt-4 flex items-start justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2"
+          >
+            <p className="text-sm text-red-800">
+              {error.message || 'Something went wrong generating that answer.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => void regenerate()}
+              className="shrink-0 rounded text-xs font-medium text-red-700 underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        <div ref={bottomRef} />
+      </div>
+
+      <div className="sticky bottom-0 mt-4 bg-slate-50 pt-2">
+        <Composer
+          input={input}
+          onInputChange={setInput}
+          onSubmit={handleSubmit}
+          onFileSelected={(file) => void handleUpload(file)}
+          onStop={stop}
+          canSend={canSend}
+          isGenerating={isGenerating}
+          isUploading={uploadingName !== null}
+          hasDocument={hasDocument}
+        />
+        <p className="mt-1.5 text-center text-xs text-slate-400">
+          PDF, TXT or Markdown · up to 4 MB
+        </p>
+      </div>
+    </div>
+  );
+}

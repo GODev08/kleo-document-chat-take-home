@@ -1,0 +1,38 @@
+{
+  "name": "kleo-document-chat",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "db:setup": "node --env-file=.env.local db/setup.mjs"
+  },
+  "dependencies": {
+    "@ai-sdk/google": "^4.0.51",
+    "@ai-sdk/react": "^4.0.82",
+    "@neondatabase/serverless": "^1.1.0",
+    "ai": "^7.0.79",
+    "next": "16.3.3",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "unpdf": "^1.8.1",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "16.3.3",
+    "tailwindcss": "^4",
+    "typescript": "^5"
+  },
+  "packageManager": "pnpm@11.24.0",
+  "engines": {
+    "node": "22.x"
+  }
+}
