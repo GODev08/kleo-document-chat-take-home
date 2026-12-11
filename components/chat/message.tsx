@@ -17,7 +17,14 @@ function UserMessage({ text }: { text: string }) {
  * Renders text parts and the `showEvidence` tool part. Restored conversations
  * carry the same tool part, so history and live streaming share this path.
  */
-export function Message({ message }: { message: DocChatUIMessage }) {
+export function Message({
+  message,
+  fixtureMode = false,
+}: {
+  message: DocChatUIMessage;
+  /** Labels every answer as scripted so it is never mistaken for live AI. */
+  fixtureMode?: boolean;
+}) {
   if (message.role === 'user') {
     const text = message.parts
       .filter((part) => part.type === 'text')
@@ -28,7 +35,9 @@ export function Message({ message }: { message: DocChatUIMessage }) {
 
   return (
     <div className="flex flex-col">
-      <span className="mb-1 text-xs font-medium text-slate-500">Assistant</span>
+      <span className="mb-1 text-xs font-medium text-slate-500">
+        {fixtureMode ? 'Assistant · scripted fixture, not live AI' : 'Assistant'}
+      </span>
       {message.parts.map((part, index) => {
         const key = `${message.id}-${index}`;
 

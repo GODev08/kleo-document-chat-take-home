@@ -1,4 +1,4 @@
-import { neon } from '@neondatabase/serverless';
+import { neon, type NeonQueryPromise } from '@neondatabase/serverless';
 import type {
   Citation,
   DocumentChunkInput,
@@ -7,18 +7,49 @@ import type {
   StoredMessage,
 } from '@/types';
 import { RETRIEVAL_TOP_K } from '@/lib/config';
+import { isFixtureMode } from '@/lib/fixture-mode';
+import { createFixtureSql } from '@/lib/fixture-db';
 
-type Sql = ReturnType<typeof neon>;
+export type SqlRow = Record<string, unknown>;
 
-let client: Sql | null = null;
+/**
+ * The part of the Neon client this module uses. The fixture database
+ * (lib/fixture-db.ts) implements the same surface over PGlite, so tests run
+ * these exact queries against a real Postgres with pgvector.
+ */
+export interface SqlClient {
+  (strings: TemplateStringsArray, ...values: unknown[]): PromiseLike<SqlRow[]>;
+  query(text: string, params?: unknown[]): PromiseLike<SqlRow[]>;
+  transaction(queries: PromiseLike<SqlRow[]>[]): Promise<unknown>;
+}
+
+let client: SqlClient | null = null;
 
 /** Lazily created so a missing DATABASE_URL fails per-request, not at import. */
-export function getSql(): Sql {
+export function getSql(): SqlClient {
   if (client) return client;
+  if (isFixtureMode()) {
+    client = createFixtureSql();
+    return client;
+  }
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set');
-  client = neon(url);
+  client = createNeonSql(url);
   return client;
+}
+
+function createNeonSql(url: string): SqlClient {
+  const sql = neon(url);
+  return Object.assign(
+    (strings: TemplateStringsArray, ...values: unknown[]) => sql(strings, ...values),
+    {
+      query: (text: string, params?: unknown[]) => sql.query(text, params),
+      // Only ever given queries built by this same client, which are Neon's own
+      // query promises; the interface just does not name Neon's type.
+      transaction: (queries: PromiseLike<SqlRow[]>[]) =>
+        sql.transaction(queries as NeonQueryPromise<false, false>[]),
+    },
+  );
 }
 
 /**

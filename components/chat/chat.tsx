@@ -6,19 +6,20 @@ import { DefaultChatTransport } from 'ai';
 import { Composer } from '@/components/chat/composer';
 import { DocumentStatus } from '@/components/chat/document-status';
 import { Message } from '@/components/chat/message';
-import { MAX_UPLOAD_BYTES } from '@/lib/config';
+import { SampleQuestions } from '@/components/chat/sample-questions';
+import { SAMPLE_DOCUMENT } from '@/lib/demo';
+import { oversizedFileError, uploadDocument } from '@/lib/upload-client';
 import type { DocChatUIMessage, DocumentSummary } from '@/types';
-
-const UPLOAD_ERROR_FALLBACK =
-  "We couldn't process this file. Please try another PDF, TXT or Markdown file.";
 
 type ChatProps = {
   chatId: string;
   initialDocuments: DocumentSummary[];
   initialMessages: DocChatUIMessage[];
+  /** Answers come from the deterministic scripted model; see lib/fixture-mode.ts. */
+  fixtureMode: boolean;
 };
 
-export function Chat({ chatId, initialDocuments, initialMessages }: ChatProps) {
+export function Chat({ chatId, initialDocuments, initialMessages, fixtureMode }: ChatProps) {
   const [documents, setDocuments] = useState(initialDocuments);
   const [uploadingName, setUploadingName] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -43,6 +44,7 @@ export function Chat({ chatId, initialDocuments, initialMessages }: ChatProps) {
 
   const isGenerating = status === 'submitted' || status === 'streaming';
   const hasDocument = documents.length > 0;
+  const hasSample = documents.some((document) => document.filename === SAMPLE_DOCUMENT.filename);
   const canSend = input.trim().length > 0 && hasDocument && !isGenerating && !uploadingName;
 
   useEffect(() => {
@@ -56,36 +58,48 @@ export function Chat({ chatId, initialDocuments, initialMessages }: ChatProps) {
       // Checked here as well as on the server: Vercel rejects bodies above
       // 4.5 MB before the route runs, so an oversized file would otherwise
       // fail with a platform error instead of a useful message.
-      if (file.size > MAX_UPLOAD_BYTES) {
-        setUploadError(`"${file.name}" is larger than the 4 MB limit.`);
+      const tooLarge = oversizedFileError(file);
+      if (tooLarge) {
+        setUploadError(tooLarge);
         return;
       }
 
       setUploadingName(file.name);
-
       try {
-        const form = new FormData();
-        form.set('chatId', chatId);
-        form.set('file', file);
-
-        const response = await fetch('/api/documents', { method: 'POST', body: form });
-
-        if (!response.ok) {
-          const body = await response.json().catch(() => null);
-          setUploadError(body?.error ?? UPLOAD_ERROR_FALLBACK);
-          return;
+        const result = await uploadDocument(chatId, file);
+        if (result.ok) {
+          setDocuments((current) => [...current, result.document]);
+        } else {
+          setUploadError(result.error);
         }
-
-        const { document } = (await response.json()) as { document: DocumentSummary };
-        setDocuments((current) => [...current, document]);
-      } catch {
-        setUploadError('The upload failed. Please check your connection and try again.');
       } finally {
         setUploadingName(null);
       }
     },
     [chatId],
   );
+
+  // The sample goes through exactly the same upload path as a user's own file.
+  const handleUseSample = useCallback(async () => {
+    setUploadError(null);
+    let sample: File;
+    try {
+      const response = await fetch(SAMPLE_DOCUMENT.url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      sample = new File([await response.blob()], SAMPLE_DOCUMENT.filename, {
+        type: 'text/markdown',
+      });
+    } catch {
+      setUploadError('The sample document could not be loaded. Please try again.');
+      return;
+    }
+    await handleUpload(sample);
+  }, [handleUpload]);
+
+  const handlePickQuestion = useCallback((question: string) => {
+    setInput(question);
+    document.getElementById('chat-input')?.focus();
+  }, []);
 
   const handleSubmit = useCallback(() => {
     const text = input.trim();
@@ -98,6 +112,18 @@ export function Chat({ chatId, initialDocuments, initialMessages }: ChatProps) {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-4 pb-4 pt-5">
       <div className="flex-1">
+        {fixtureMode && (
+          <p
+            role="note"
+            className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900"
+          >
+            <strong>Fixture mode — not live AI.</strong> Answers come from a deterministic
+            scripted model running locally. Upload, retrieval, citation resolution and
+            persistence run the real code against an in-memory Postgres, so this shows how the
+            pipeline behaves, not how well a live model answers.
+          </p>
+        )}
+
         <DocumentStatus documents={documents} uploadingName={uploadingName} />
 
         {uploadError && (
@@ -125,18 +151,39 @@ export function Chat({ chatId, initialDocuments, initialMessages }: ChatProps) {
               Upload a PDF, TXT or Markdown file to begin. Answers are grounded in the
               document and cite the exact passages they came from.
             </p>
-            <label
-              htmlFor="document-upload"
-              className="mt-2 cursor-pointer rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800"
-            >
-              Choose file
-            </label>
+            <div className="mt-2 flex flex-wrap justify-center gap-2">
+              <label
+                htmlFor="document-upload"
+                className="cursor-pointer rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800"
+              >
+                Choose file
+              </label>
+              <button
+                type="button"
+                onClick={() => void handleUseSample()}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              >
+                Use the sample document
+              </button>
+            </div>
+            <p className="max-w-sm text-xs text-slate-500">
+              No document handy? The sample is a short, synthetic policy for a fictional
+              company, with three suggested questions.{' '}
+              <a
+                href={SAMPLE_DOCUMENT.url}
+                target="_blank"
+                rel="noreferrer"
+                className="underline hover:text-slate-700"
+              >
+                Read the sample
+              </a>
+            </p>
           </div>
         )}
 
         <div className="flex flex-col gap-5">
           {messages.map((message) => (
-            <Message key={message.id} message={message} />
+            <Message key={message.id} message={message} fixtureMode={fixtureMode} />
           ))}
 
           {status === 'submitted' && (
@@ -168,6 +215,7 @@ export function Chat({ chatId, initialDocuments, initialMessages }: ChatProps) {
       </div>
 
       <div className="sticky bottom-0 mt-4 bg-slate-50 pt-2">
+        {hasSample && !isGenerating && <SampleQuestions onPick={handlePickQuestion} />}
         <Composer
           input={input}
           onInputChange={setInput}

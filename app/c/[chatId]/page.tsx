@@ -2,6 +2,7 @@ import { notFound } from 'next/navigation';
 import { z } from 'zod';
 import { Chat } from '@/components/chat/chat';
 import { chatExists, listDocuments, listMessages } from '@/lib/db';
+import { isFixtureMode } from '@/lib/fixture-mode';
 import { storedMessageToUIMessage } from '@/lib/ui-messages';
 
 /** Postgres is the source of truth, so every visit reads the live state. */
@@ -22,6 +23,7 @@ export default async function ChatPage({ params }: PageProps<'/c/[chatId]'>) {
       chatId={chatId}
       initialDocuments={documents}
       initialMessages={messages.map(storedMessageToUIMessage)}
+      fixtureMode={isFixtureMode()}
     />
   );
 }

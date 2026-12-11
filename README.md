@@ -1,17 +1,169 @@
 # Kleo Document Chat
 
-Upload a PDF, TXT or Markdown file inside a conversation and ask questions about it.
-Answers stream in, are grounded strictly in the uploaded document, and every factual
-claim is backed by expandable **Evidence Cards** showing the filename, page or section,
-and the exact excerpt the answer came from.
+Upload a PDF, TXT or Markdown file into a conversation and ask questions about it.
+Answers stream in, grounded only in that document, and each one is backed by expandable
+**evidence cards** that show the filename, page or section, and the exact excerpt.
+The server builds the cards from the database rows retrieval returned, so the model
+cannot invent a citation.
 
-## Live demo
+Next.js 16 · TypeScript · Vercel AI SDK 7 · Postgres + pgvector · Vitest · Playwright
 
-**Live URL:** https://kleo-document-chat-take-home.vercel.app
+- **Live demo:** https://kleo-document-chat-take-home.vercel.app
+- **Source:** https://github.com/GODev08/kleo-document-chat-take-home
+- **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Lint, typecheck,
+  unit/integration tests, build and a Playwright smoke test, with no secrets.
 
-## Repository
+## Try it in 90 seconds
 
-**GitHub:** https://github.com/GODev08/kleo-document-chat-take-home
+1. Open the [live demo](https://kleo-document-chat-take-home.vercel.app). A new chat
+   is created at `/c/{id}`.
+2. Click **Use the sample document** and wait for **Ready**. The sample is a short,
+   synthetic policy for a fictional company:
+   [`public/demo/sample-equipment-travel-policy.md`](public/demo/sample-equipment-travel-policy.md).
+3. Click the **Known answer** suggestion, then **Send**.
+4. Expand the evidence card. It shows `sample-equipment-travel-policy.md · Laptop Refresh`
+   and the stored excerpt.
+5. Click **Not in the document**, then **Send**. The assistant declines and shows no
+   evidence.
+6. Reload the page. The messages and evidence cards come back from Postgres.
+
+| Question (copy/paste) | What it tests | Expected result |
+| --- | --- | --- |
+| `How often are laptops replaced?` | Known answer, one citation | Every 36 months, or sooner if a repair quote exceeds half the cost of a new machine. Evidence: **Laptop Refresh**. |
+| `How much is the home office stipend, and how long do I have to submit the claim?` | Needs two sections | 600 euros, claimable in the first 90 days; each claim within 30 days of purchase. Evidence: **Home Office Stipend** and **Expense Claims**. |
+| `What is the parental leave policy?` | Not in the document | "I couldn't find enough information in the uploaded document to answer that." No evidence cards. |
+
+The live demo calls a real model, so the wording varies. The facts and cited sections
+should match the table. The same questions and expectations live in
+[`lib/demo.ts`](lib/demo.ts), which the tests use too.
+
+### No API key or live demo? Run fixture mode locally
+
+```bash
+pnpm install
+pnpm demo:fixture        # http://localhost:3000, no API key and no database needed
+```
+
+Fixture mode runs the real routes, SQL, retrieval, citation resolution and UI against
+an in-memory Postgres with pgvector ([PGlite](https://pglite.dev)), but replaces the
+model with a **deterministic scripted one**. The chat screen shows a *"Fixture mode —
+not live AI"* banner, and every answer is labelled *scripted fixture*. The scripted model picks
+passages by shared keywords and quotes the best sentence, so fixture mode shows how the
+pipeline behaves, **not** how well a live model answers. It is ignored on Vercel. See
+[`lib/fixture-mode.ts`](lib/fixture-mode.ts).
+
+### Using the public demo safely
+
+- **Upload only synthetic or public documents.** There is no authentication: anyone who
+  has a chat URL can read that chat. Chat ids are random UUIDs, but that is not access
+  control.
+- If the deployment uses the Gemini API free tier (the documented default), Google's
+  terms for unpaid use allow submitted content to be used to improve its products.
+- Limits: text-based PDF, TXT or Markdown; 4 MB per file; 300 chunks per document; no OCR.
+- Free-tier model quotas apply. An answer can fail with "temporarily unavailable"; retry
+  after a moment.
+- Uploaded documents and chats are kept indefinitely; there is no delete button.
+
+**Gaps to close before posting the link widely** (fine for sending to reviewers):
+no per-IP rate limiting on `/api/chat` or `/api/documents`, so one visitor can use up the
+model quota or fill the database; no retention or cleanup job; every visit to `/` creates
+a chat row, crawlers included; no authentication or content moderation.
+
+## Proof: run the checks
+
+```bash
+pnpm lint
+pnpm typecheck                            # next typegen && tsc --noEmit
+pnpm test                                 # Vitest: unit + integration
+pnpm exec playwright install chromium     # once
+pnpm test:e2e                             # next build, then Playwright against next start
+```
+
+None of these need a database, an API key or network services. The integration and E2E
+tests run in fixture mode, and each run starts with an empty in-memory database.
+
+| Behaviour | Where it is checked |
+| --- | --- |
+| Citation labels resolve to the right filename, page or section, and excerpt from the retrieved records; unknown labels produce no citation; metadata sent by the model is ignored | [`tests/unit/evidence.test.ts`](tests/unit/evidence.test.ts); [`tests/integration/chat-route-mocked-model.test.ts`](tests/integration/chat-route-mocked-model.test.ts) (**mocked model**) |
+| Insufficient evidence: when nothing is retrieved, a fixed reply and the model is never called; when the model selects nothing, no citations | [`chat-route-mocked-model.test.ts`](tests/integration/chat-route-mocked-model.test.ts); [`demo-questions.test.ts`](tests/integration/demo-questions.test.ts) (**scripted fixture model**) |
+| Retrieval stays inside the current chat, checked with two chats whose documents contradict each other | [`tests/integration/chat-isolation.test.ts`](tests/integration/chat-isolation.test.ts) |
+| Oversized files are blocked before any request; a non-JSON error from the host gets a readable message | [`tests/unit/upload-client.test.ts`](tests/unit/upload-client.test.ts); [`tests/e2e/demo-flow.spec.ts`](tests/e2e/demo-flow.spec.ts) |
+| Start a chat, upload the sample, ask, open the evidence card, reload, and see the chat and evidence persist | [`tests/e2e/demo-flow.spec.ts`](tests/e2e/demo-flow.spec.ts) |
+
+**What the tests do not prove.** Mocked and scripted models check how the server handles
+model output, not whether a live model answers correctly. The fixture database is
+PGlite running the same `db/schema.sql` and the same queries, not Neon itself. The Vercel
+4.5 MB limit is simulated, not hit.
+
+## Key code
+
+| File | What to look at |
+| --- | --- |
+| [`app/api/chat/route.ts`](app/api/chat/route.ts) | Validation, chat-scoped retrieval, the empty-evidence path, the two-step tool loop (choose evidence, then answer), persistence only after a clean finish |
+| [`lib/ai/evidence.ts`](lib/ai/evidence.ts) | `showEvidence`: the model sends labels; the server resolves citations from the retrieved rows |
+| [`lib/db.ts`](lib/db.ts) | `searchChunks`: exact cosine search filtered by `chat_id` |
+| [`lib/documents/`](lib/documents/) | Per-page PDF and per-heading Markdown extraction; chunks never cross a page or section |
+| [`lib/upload-client.ts`](lib/upload-client.ts) | Size check before upload, and the fallback for non-JSON errors |
+| [`components/chat/evidence-card.tsx`](components/chat/evidence-card.tsx) | Accessible, collapsible evidence cards |
+| [`lib/fixture-mode.ts`](lib/fixture-mode.ts), [`lib/fixture-db.ts`](lib/fixture-db.ts), [`lib/ai/fixture-models.ts`](lib/ai/fixture-models.ts) | The keyless test and demo harness |
+
+## What I built
+
+- **A document-grounded RAG chat in one Next.js App Router app.** Upload → extraction
+  (`unpdf` per page, Markdown per heading) → chunking that never crosses a page or
+  section → Gemini embeddings in pgvector → exact cosine retrieval scoped to the chat →
+  answers streamed with AI SDK 7 → messages and citations saved to Postgres.
+- **Citations the model cannot fabricate.** A forced `showEvidence` tool call selects
+  passage labels, and the server turns them into citations from the database rows.
+- **Evidence cards that survive a reload.** Live and restored messages share one
+  render path ([`lib/ui-messages.ts`](lib/ui-messages.ts)).
+- **Failure handling.** Specific statuses for each upload error, safe error messages
+  for the stream, and nothing saved from an aborted or failed answer.
+- **A reviewable proof layer** (this update): the synthetic sample and suggested
+  questions, a keyless fixture mode, 27 Vitest tests and 2 Playwright tests, and CI
+  that needs no secrets.
+
+## Two engineering decisions
+
+### 1. The server resolves citation metadata from retrieved records
+
+- **Failure mode:** a model can make up a page number or a quote as easily as a
+  sentence. A confident, wrong citation is worse than none, because it makes an
+  unsupported answer look verified.
+- **Change:** the `showEvidence` tool accepts only a label (`E1`…`E6`), a short title and
+  a one-line relevance note. [`createShowEvidenceTool`](lib/ai/evidence.ts) maps each label
+  to the row that retrieval returned for this request, and copies filename, page,
+  section and excerpt from that row. A label that was not retrieved is dropped.
+  Duplicates are removed and the list is capped.
+- **Check:** [`tests/unit/evidence.test.ts`](tests/unit/evidence.test.ts) covers
+  resolution, unknown labels and ignored model metadata.
+  [`chat-route-mocked-model.test.ts`](tests/integration/chat-route-mocked-model.test.ts)
+  sends unknown labels and fake metadata through the real route with a mocked model and
+  checks the streamed and stored citations. The integration tests compare every citation
+  field by field with its stored chunk. If `execute` is changed to accept a filename
+  supplied by the model, the unit test fails.
+
+### 2. The client rejects oversized files before uploading
+
+- **Failure mode:** Vercel functions reject request bodies over 4.5 MB before the route
+  runs, so the route's JSON `413` never arrives. The platform replies with plain text
+  (`FUNCTION_PAYLOAD_TOO_LARGE`), and a client that expects JSON shows a confusing error
+  or none.
+- **Change:** [`lib/upload-client.ts`](lib/upload-client.ts) checks the 4 MB app limit
+  in the browser and sends no request for a larger file. Error bodies that are not JSON
+  get a readable fallback, with a size-specific message for `413`.
+- **Check:** [`tests/unit/upload-client.test.ts`](tests/unit/upload-client.test.ts)
+  confirms that a 4 MB + 1 byte file never calls `fetch` and that plain-text `413` and
+  HTML `502` responses produce readable messages. The second test in
+  [`tests/e2e/demo-flow.spec.ts`](tests/e2e/demo-flow.spec.ts) checks the same in a real
+  browser: it counts the network requests and stubs a plain-text `413`.
+
+More detail, including what was verified locally, in CI and on the live deployment:
+[`docs/portfolio-evidence.md`](docs/portfolio-evidence.md).
+
+---
+
+# Architecture and design notes
 
 ## Overview
 
@@ -42,6 +194,7 @@ generation (RAG) pipeline:
 | Validation | Zod 4 |
 | Styling | Tailwind CSS 4 |
 | Hosting | Vercel (Hobby plan) |
+| Testing | Vitest, Playwright, PGlite + pgvector (in-process Postgres for fixture mode) |
 
 ## Architecture
 
@@ -249,7 +402,22 @@ These are deliberate scope decisions, not defects:
 - Clickable citations that open the source PDF at the cited page.
 - Authentication and per-user chat isolation.
 
-## Testing
+## Automated tests
+
+See [Proof: run the checks](#proof-run-the-checks) at the top for commands and what each
+test covers. Layout:
+
+```
+tests/unit/          pure logic: citation resolution, upload client, message restore
+tests/integration/   real route handlers + real SQL on in-memory PGlite (fixture mode)
+tests/e2e/           Playwright against the production build in fixture mode
+tests/fixtures/      a second synthetic document for the chat-isolation test
+```
+
+## Manual verification (original take-home)
+
+These checks were done by hand when the project was first built, before the automated
+suite existed. They were not re-run as part of the portfolio update.
 
 Verified manually against the fixtures in `samples/` (a generated 4-page agreement,
 a Markdown document with headings, and a plain-text file):
@@ -326,8 +494,14 @@ Open http://localhost:3000 — a chat is created and you are redirected to `/c/{
 | `pnpm dev` | Development server |
 | `pnpm build` / `pnpm start` | Production build / serve |
 | `pnpm lint` | ESLint |
-| `pnpm typecheck` | `tsc --noEmit` |
+| `pnpm typecheck` | `next typegen && tsc --noEmit` (route types are generated first, so it works on a fresh clone) |
+| `pnpm test` | Vitest unit + integration tests (fixture mode, no secrets) |
+| `pnpm test:e2e` | `next build`, then Playwright against `next start` in fixture mode |
+| `pnpm demo:fixture` | Dev server in fixture mode: no API key, no database, scripted answers |
 | `pnpm db:setup` | Apply `db/schema.sql` using `DATABASE_URL` |
+
+`PLAYWRIGHT_CHANNEL=chrome` (or `msedge`) makes Playwright use an installed browser
+instead of downloading Chromium.
 
 ## Deployment (Vercel Hobby)
 
@@ -339,6 +513,8 @@ Open http://localhost:3000 — a chat is created and you are redirected to `/c/{
 4. Apply `db/schema.sql` to the Neon database used by the deployment (locally via
    `pnpm db:setup`, or the Neon SQL Editor).
 5. Deploy, then open the production URL and upload a document to verify.
+6. Do not set `KLEO_FIXTURE_MODE` on Vercel. It is ignored there, so a deployment always
+   uses the live model and the real database.
 
 Both API routes declare `maxDuration = 60`, which is within Hobby limits and comfortably
 covers synchronous ingestion of a capped document.
